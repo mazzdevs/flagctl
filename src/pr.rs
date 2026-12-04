@@ -1,4 +1,5 @@
 use crate::judge;
+use crate::lint;
 use crate::manifest::{find_flag_yaml, read_rollout, schedule_table};
 use crate::{Args, Res};
 use std::fs;
@@ -30,6 +31,10 @@ pub fn cmd_pr(a: &Args) -> Res<()> {
     let flag_yaml = find_flag_yaml(&repo, flag)?;
     let dir = flag_yaml.parent().ok_or("flag.yaml has no parent directory")?;
     let text = fs::read_to_string(&flag_yaml).map_err(|e| e.to_string())?;
+    let problems = lint::lint_feature(&flag_yaml)?;
+    if !problems.is_empty() {
+        return Err(format!("manifest lint failed:\n{}", problems.join("\n")));
+    }
     let rollout = read_rollout(&text);
     let kind = if rollout.is_some() { "rollout" } else { "dark create or rollback" };
 

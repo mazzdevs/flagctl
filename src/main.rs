@@ -1,4 +1,5 @@
 mod judge;
+mod lint;
 mod manifest;
 mod pr;
 
@@ -16,6 +17,7 @@ const USAGE: &str = "flagctl <command>
         rollout options: [--hours N] [--strategy ld_hash|pos_region_gmv] [--context-kind K] [--repo PATH]
   rollback <flag-key> [--repo PATH]           (clears production_rollout, prints incident checklist)
   pr <flag-key> [--risk-file F] [--base B] [--draft] [--min-score N] [--skip-judge] [--repo PATH]
+  lint <flag-key> [--repo PATH]      (YAML comments hidden inside block scalars; also run by pr)
   validate [--repo PATH]
   judge [--file F | --pr N | --flag KEY | (stdin)] [--checks F] [--model M]
         [--min-score N] [--json] [--repo PATH]";
@@ -79,15 +81,18 @@ impl Args {
 fn main() {
     let raw: Vec<String> = env::args().skip(1).collect();
     let result = match raw.first().map(String::as_str) {
-        Some(cmd @ ("new" | "rollout" | "edit" | "rollback" | "pr" | "validate" | "judge")) => parse(&raw[1..]).and_then(|a| match cmd {
-            "new" => manifest::cmd_new(&a),
-            "rollout" => manifest::cmd_rollout(&a, false),
-            "edit" => manifest::cmd_rollout(&a, true),
-            "rollback" => manifest::cmd_rollback(&a),
-            "pr" => pr::cmd_pr(&a),
-            "validate" => manifest::cmd_validate(&a),
-            _ => judge::cmd_judge(&a),
-        }),
+        Some(cmd @ ("new" | "rollout" | "edit" | "rollback" | "pr" | "validate" | "judge" | "lint")) => {
+            parse(&raw[1..]).and_then(|a| match cmd {
+                "new" => manifest::cmd_new(&a),
+                "rollout" => manifest::cmd_rollout(&a, false),
+                "edit" => manifest::cmd_rollout(&a, true),
+                "rollback" => manifest::cmd_rollback(&a),
+                "pr" => pr::cmd_pr(&a),
+                "lint" => lint::cmd_lint(&a),
+                "validate" => manifest::cmd_validate(&a),
+                _ => judge::cmd_judge(&a),
+            })
+        }
         _ => Err(USAGE.into()),
     };
     match result {

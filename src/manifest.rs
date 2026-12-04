@@ -162,7 +162,7 @@ pub fn cmd_new(a: &Args) -> Res<()> {
 }
 
 pub fn find_flag_yaml(root: &Path, flag: &str) -> Res<PathBuf> {
-    let needle = format!("flag: {flag}");
+    let accepted = [format!("flag: {flag}"), format!("flag: \"{flag}\""), format!("flag: '{flag}'")];
     let mut stack = vec![root.join("features")];
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
@@ -170,7 +170,7 @@ pub fn find_flag_yaml(root: &Path, flag: &str) -> Res<PathBuf> {
             if p.is_dir() {
                 stack.push(p);
             } else if p.file_name().is_some_and(|n| n == "flag.yaml")
-                && fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| l.trim_end() == needle))
+                && fs::read_to_string(&p).is_ok_and(|t| t.lines().any(|l| accepted.iter().any(|a| l.trim_end() == a)))
             {
                 return Ok(p);
             }
