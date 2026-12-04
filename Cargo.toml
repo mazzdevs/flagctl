@@ -1,6 +1,6 @@
 [package]
 name = "flagctl"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Scaffold and manage eng-gtm LaunchDarkly flag manifests"
 license = "MIT"

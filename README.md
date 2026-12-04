@@ -142,6 +142,11 @@ caps monitoring at 3. Pass `--checks my.json` to use your own definitions, and
 check errors or any score is below `--min-score`. Section text is untrusted
 input: it is delimited and the judge is told to ignore instructions inside it.
 
+`flagctl lint` catches a mistake the repo validator does not: a `# evidence:` comment
+indented inside a `>` or `|` block scalar is parsed as part of the value (for
+example leaking into a docs field), not as a comment. `flagctl pr` runs it first
+and refuses to continue until the comment is moved above the key.
+
 `flagctl pr` runs the judge on the PR body before it creates a branch or pushes,
 and refuses to continue if any check scores below `--min-score` (default 7).
 Use `--skip-judge` to bypass it. Dark creates (no production exposure) are
@@ -170,6 +175,7 @@ flagctl edit <flag-key> --start RFC3339Z --steps 1,5,25,100      # replaces exis
       [--hours N] [--strategy ld_hash|pos_region_gmv] [--context-kind K] [--repo PATH]
 flagctl rollback <flag-key> [--repo PATH]    # clears rollout, prints incident checklist
 flagctl pr <flag-key> [--risk-file F] [--base B] [--draft] [--min-score N] [--skip-judge] [--repo PATH]
+flagctl lint <flag-key> [--repo PATH]        # `# comment` lines trapped inside >/| block scalars
 flagctl validate [--repo PATH]               # runs ./bin/reconciler validate (builds via bolt if missing)
 flagctl judge [--file F | --pr N | --flag KEY | stdin] [--checks F] [--model M] [--only IDS]
       [--min-score N] [--json]
