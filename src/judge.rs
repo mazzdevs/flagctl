@@ -88,7 +88,7 @@ fn plan<'a>(cfg: &'a Value, sections: &'a [Section], only: &[&str]) -> Vec<Job<'
         if check["target"] == "each_field" {
             for s in sections
                 .iter()
-                .filter(|s| s.text.split_whitespace().count() >= min_words && !s.text.contains("[Blank"))
+                .filter(|s| s.text.split_whitespace().count() >= min_words && !s.text.contains("[Blank") && !is_table(&s.text))
             {
                 jobs.push(Job { check, section: Some(s) });
             }
