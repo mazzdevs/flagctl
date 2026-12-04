@@ -1,8 +1,9 @@
 # flagctl
 
-A small, dependency-free Rust CLI that scaffolds and manages feature-flag
-manifests in an `eng-gtm` checkout. It only edits local files. It never talks to
-LaunchDarkly or GitHub, and embeds no organization data, credentials, or tokens:
+A small Rust CLI (one dependency, `serde_json`) that scaffolds and manages feature-flag
+manifests in an `eng-gtm` checkout. It edits local files and never talks to
+LaunchDarkly. It shells out to `git` and `gh` (for `pr` and `judge --pr`) and to
+`curl` (for `judge`). It embeds no organization data, credentials, or tokens:
 templates and the squad list are read from your checkout at runtime.
 
 ## How the eng-gtm process works
@@ -57,7 +58,11 @@ Projects other than `default` (for example a developer-tooling project) need
 `project:` in `flag.yaml` and `launchdarkly_team:` in `feature.yaml`, use their
 own environments, and do not get the dark-create approval shortcut.
 
-## Build
+## Install
+
+Download a prebuilt binary (Linux x86_64/aarch64, macOS arm64) from the
+[latest release](https://github.com/mazzdevs/flagctl/releases/latest), or build
+from source (needs Rust and `curl`; the only crate dependency is `serde_json`):
 
 ```sh
 cargo build --release   # binary: target/release/flagctl
@@ -96,15 +101,49 @@ look for tokens; `gh` and `git` authenticate themselves.
    Paste the printed `## Risk Assessment` skeleton into the PR body and replace
    every TODO with real, verified content. Replace table times with a reconciler
    dry run; do not guess. Then `flagctl validate`, commit, push, open the PR.
+   Open the PR with `flagctl pr <flag-key> [--risk-file risk.md]` (it creates a
+   `pida/…` branch if you are on a default branch, commits only the feature
+   directory, pushes, and runs `gh pr create`). Rollout PRs are refused unless
+   `--risk-file` holds a `## Risk Assessment` with no `TODO` left in it, and the
+   schedule table is appended automatically.
 5. **Wait for the gate and human approval.** Do not merge around the governance
    gate or request bypasses. After merge, the reconciler applies the change to
    LD; check the CI run rather than LD to confirm.
 6. **Application code** stays in its own repo and reads the flag by key. Land it
    behind the flag after PR 1 merges.
 
-`rollout` only fills an empty `production_rollout: []`. To change existing
-stages, edit `flag.yaml` by hand and treat it as a production change (it needs
-approval and a Risk Assessment).
+`rollout` only fills an empty `production_rollout: []`. `edit` replaces existing
+stages with a single regenerated ramp (it prints what it replaced); for
+multi-stage plans, edit `flag.yaml` by hand. Either way it is a production
+change that needs approval and a Risk Assessment.
+
+### Judging ticket and PR text
+
+`flagctl judge` scores the narrative sections of a ticket body, PR body, or
+manifest with an LLM judge (default model `typesafe/jev-router` via OpenRouter),
+one call per check, 0-10 each, pass at 7. It needs `OPENROUTER_API_KEY` in the
+environment (read from the environment only, passed to `curl` on stdin, never
+printed or put in argv).
+
+```sh
+flagctl judge --file ticket.md             # or pipe the body on stdin
+flagctl judge --pr 123                     # a PR body (via gh)
+flagctl judge --flag <flag-key>            # feature.yaml description/rollback/blast radius
+flagctl judge --file t.md --only succinct --min-score 7 --json   # CI-friendly
+```
+
+Sections come from markdown headings, `**Name:**` lines, or `Name:` lines. The
+built-in checks (`checks.json`) are: **Succinct & plain** (every section, 4
+sentences max), **Risk of NOT doing** (a "Business Risk" section) and **Monitor
+links** (a "Monitoring" section with real `/monitors/<id>` URLs). Objective caps
+back up the model: more than 8 sentences caps the score at 4, and no monitor URL
+caps monitoring at 3. Pass `--checks my.json` to use your own definitions, and
+`--model` or `JEV_MODEL` to change the model. The command exits non-zero when a
+check errors or any score is below `--min-score`. Section text is untrusted
+input: it is delimited and the judge is told to ignore instructions inside it.
+
+Use it before opening a rollout PR: judge the Risk Assessment you are about to
+submit and fix anything under 7.
 
 ### Rollback
 
@@ -120,9 +159,14 @@ changes are gone.
 ```
 flagctl new <flag-key> --squad S --owner EMAIL --title T --description D
       [--slug S] [--project P] [--ld-team K] [--client-side] [--mobile-key] [--repo PATH]
-flagctl rollout <flag-key> --start RFC3339Z --steps 1,5,25,100
+flagctl rollout <flag-key> --start RFC3339Z --steps 1,5,25,100   # fills an empty rollout
+flagctl edit <flag-key> --start RFC3339Z --steps 1,5,25,100      # replaces existing stages
       [--hours N] [--strategy ld_hash|pos_region_gmv] [--context-kind K] [--repo PATH]
-flagctl validate [--repo PATH]    # runs ./bin/reconciler validate (builds via bolt if missing)
+flagctl rollback <flag-key> [--repo PATH]    # clears rollout, prints incident checklist
+flagctl pr <flag-key> [--risk-file F] [--base B] [--draft] [--repo PATH]
+flagctl validate [--repo PATH]               # runs ./bin/reconciler validate (builds via bolt if missing)
+flagctl judge [--file F | --pr N | --flag KEY | stdin] [--checks F] [--model M] [--only IDS]
+      [--min-score N] [--json]
 ```
 
 `--repo` defaults to `$ENG_GTM_DIR`, then the current directory.

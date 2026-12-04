@@ -6,3 +6,4 @@ description = "Scaffold and manage eng-gtm LaunchDarkly flag manifests"
 license = "MIT"
 
 [dependencies]
+serde_json = "1"
