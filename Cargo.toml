@@ -1,0 +1,8 @@
+[package]
+name = "flagctl"
+version = "0.1.0"
+edition = "2021"
+description = "Scaffold and manage eng-gtm LaunchDarkly flag manifests"
+license = "MIT"
+
+[dependencies]
