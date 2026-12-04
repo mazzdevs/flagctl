@@ -15,7 +15,7 @@ const USAGE: &str = "flagctl <command>
   edit <flag-key>    --start RFC3339Z --steps 1,5,25,100 [rollout options]   (replaces existing stages)
         rollout options: [--hours N] [--strategy ld_hash|pos_region_gmv] [--context-kind K] [--repo PATH]
   rollback <flag-key> [--repo PATH]           (clears production_rollout, prints incident checklist)
-  pr <flag-key> [--risk-file F] [--base B] [--draft] [--repo PATH]
+  pr <flag-key> [--risk-file F] [--base B] [--draft] [--min-score N] [--skip-judge] [--repo PATH]
   validate [--repo PATH]
   judge [--file F | --pr N | --flag KEY | (stdin)] [--checks F] [--model M]
         [--min-score N] [--json] [--repo PATH]";
@@ -27,7 +27,7 @@ pub struct Args {
     pub opts: HashMap<String, String>,
 }
 
-const BOOL_FLAGS: [&str; 4] = ["client-side", "mobile-key", "draft", "json"];
+const BOOL_FLAGS: [&str; 5] = ["client-side", "mobile-key", "draft", "json", "skip-judge"];
 
 fn parse(raw: &[String]) -> Res<Args> {
     let mut a = Args {

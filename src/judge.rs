@@ -68,6 +68,11 @@ pub fn count_sentences(text: &str) -> usize {
         .sum()
 }
 
+fn is_table(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.iter().filter(|l| l.starts_with('|')).count() * 2 > lines.len()
+}
+
 struct Job<'a> {
     check: &'a Value,
     section: Option<&'a Section>,
@@ -330,9 +335,20 @@ pub fn yaml_fields_as_markdown(yaml: &str, keys: &[&str]) -> String {
     out
 }
 
-fn load_source(a: &Args) -> Res<(String, String, bool)> {
+#[derive(PartialEq)]
+enum Source {
+    Text,
+    Pr,
+    Manifest,
+}
+
+fn load_source(a: &Args) -> Res<(String, String, Source)> {
     if let Some(f) = a.opt("file") {
-        return Ok((fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, format!("file {f}"), false));
+        return Ok((
+            fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+            format!("file {f}"),
+            Source::Text,
+        ));
     }
     if let Some(n) = a.opt("pr") {
         let out = Command::new("gh")
@@ -342,92 +358,74 @@ fn load_source(a: &Args) -> Res<(String, String, bool)> {
         if !out.status.success() {
             return Err(format!("gh pr view failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        return Ok((String::from_utf8_lossy(&out.stdout).into_owned(), format!("PR #{n}"), false));
+        return Ok((
+            strip_bot_blocks(&String::from_utf8_lossy(&out.stdout)),
+            format!("PR {n}"),
+            Source::Pr,
+        ));
     }
     if a.opt("flag").is_some() {
         let flag = a.opt("flag").unwrap_or_default();
         let feature = find_flag_yaml(&a.repo()?, flag)?.with_file_name("feature.yaml");
         let yaml = fs::read_to_string(&feature).map_err(|e| format!("{}: {e}", feature.display()))?;
         let text = yaml_fields_as_markdown(&yaml, &["description", "rollback_strategy", "blast_radius"]);
-        return Ok((text, format!("manifest {flag}"), true));
+        return Ok((text, format!("manifest {flag}"), Source::Manifest));
     }
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
-    Ok((text, "stdin".into(), false))
+    Ok((text, "stdin".into(), Source::Text))
 }
 
-pub fn cmd_judge(a: &Args) -> Res<()> {
-    let key = std::env::var("OPENROUTER_API_KEY").map_err(|_| "OPENROUTER_API_KEY is not set")?;
-    let cfg_text = match a.opt("checks") {
-        Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
-        None => DEFAULT_CHECKS.to_string(),
-    };
-    let cfg: Value = serde_json::from_str(&cfg_text).map_err(|e| format!("checks file: {e}"))?;
-    let model = a
-        .opt("model")
-        .map(String::from)
-        .or_else(|| std::env::var("JEV_MODEL").ok())
-        .or_else(|| cfg["model"].as_str().map(String::from))
-        .ok_or("no model configured")?;
-    let threshold = cfg["pass_threshold"].as_u64().unwrap_or(7) as u8;
-    let concurrency = cfg["concurrency"].as_u64().unwrap_or(4).max(1) as usize;
-
-    let (text, source, manifest) = load_source(a)?;
-    if text.trim().is_empty() {
-        return Err("nothing to judge: the body is empty".into());
+/// Removes `<!-- name:start --> … <!-- name:end -->` regions that bots append to PR bodies.
+pub fn strip_bot_blocks(text: &str) -> String {
+    let mut out = text.to_string();
+    while let Some(start) = out.find(":start -->") {
+        let Some(open) = out[..start].rfind("<!--") else { break };
+        let Some(end) = out[start..].find(":end -->") else { break };
+        out.replace_range(open..start + end + ":end -->".len(), "");
     }
-    let sections = parse_sections(&text);
-    let only: Vec<&str> = match a.opt("only") {
-        Some(s) => s.split(',').collect(),
-        None if manifest => vec!["succinct"],
-        None => vec![],
-    };
-    let jobs = plan(&cfg, &sections, &only);
-    if jobs.is_empty() {
-        return Err("no checks apply to this body".into());
+    out
+}
+
+/// A rollout PR carries a schedule table; anything else from a PR is a dark create with no production exposure.
+pub fn is_rollout_body(text: &str) -> bool {
+    text.contains("Rollout schedule") || text.contains("| Step |")
+}
+
+pub struct Report {
+    source: String,
+    model: String,
+    threshold: u8,
+    results: Vec<Outcome>,
+}
+
+impl Report {
+    fn scored(&self) -> Vec<u8> {
+        self.results.iter().filter_map(|r| r.score).collect()
+    }
+    fn average(&self) -> f64 {
+        let s = self.scored();
+        s.iter().map(|&x| x as f64).sum::<f64>() / s.len().max(1) as f64
+    }
+    fn passed(&self) -> usize {
+        self.scored().iter().filter(|&&s| s >= self.threshold).count()
+    }
+    fn errors(&self) -> usize {
+        self.results.iter().filter(|r| r.score.is_none()).count()
+    }
+    fn cost(&self) -> f64 {
+        self.results.iter().map(|r| r.cost).sum()
+    }
+    /// True when a check errored or any score is below `min`.
+    pub fn fails(&self, min: u8) -> bool {
+        self.errors() > 0 || self.scored().iter().any(|&s| s < min)
     }
 
-    let mut results: Vec<Outcome> = vec![];
-    for chunk in jobs.chunks(concurrency) {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = chunk.iter().map(|j| s.spawn(|| run_job(j, &cfg, &key, &model))).collect();
-            results.extend(handles.into_iter().filter_map(|h| h.join().ok()));
-        });
-    }
-
-    let scored: Vec<u8> = results.iter().filter_map(|r| r.score).collect();
-    let average = scored.iter().map(|&s| s as f64).sum::<f64>() / scored.len().max(1) as f64;
-    let passed = scored.iter().filter(|&&s| s >= threshold).count();
-    let errors = results.iter().filter(|r| r.score.is_none()).count();
-    let cost: f64 = results.iter().map(|r| r.cost).sum();
-    let min_score: Option<u8> = a.opt("min-score").map(|v| v.parse().map_err(|_| "bad --min-score")).transpose()?;
-    let failed = errors > 0 || min_score.is_some_and(|m| scored.iter().any(|&s| s < m));
-
-    if a.opt("json").is_some() {
-        let checks: Vec<Value> = results
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.check_id, "label": r.label, "field": r.field, "score": r.score,
-                    "passed": r.score.map(|s| s >= threshold), "verdict": r.verdict,
-                    "suggestions": r.suggestions, "notes": r.notes,
-                })
-            })
-            .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "source": source, "model": model, "pass_threshold": threshold,
-                "summary": {"average": (average * 10.0).round() / 10.0, "passed": passed, "total": results.len(), "errors": errors},
-                "checks": checks, "cost_usd": cost,
-            }))
-            .map_err(|e| e.to_string())?
-        );
-    } else {
-        println!("Judged {source} with {model} (pass at {threshold}/10)\n");
-        for r in &results {
+    pub fn print(&self) {
+        println!("Judged {} with {} (pass at {}/10)\n", self.source, self.model, self.threshold);
+        for r in &self.results {
             let mark = match r.score {
-                Some(s) if s >= threshold => "✓",
+                Some(s) if s >= self.threshold => "✓",
                 Some(_) => "✗",
                 None => "!",
             };
@@ -441,11 +439,91 @@ pub fn cmd_judge(a: &Args) -> Res<()> {
             }
         }
         println!(
-            "\naverage {average:.1} · passed {passed}/{} · errors {errors} · cost ${cost:.4}",
-            results.len()
+            "\naverage {:.1} · passed {}/{} · errors {} · cost ${:.4}",
+            self.average(),
+            self.passed(),
+            self.results.len(),
+            self.errors(),
+            self.cost()
         );
     }
-    if failed {
+
+    fn print_json(&self) -> Res<()> {
+        let checks: Vec<Value> = self
+            .results
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r.check_id, "label": r.label, "field": r.field, "score": r.score,
+                    "passed": r.score.map(|s| s >= self.threshold), "verdict": r.verdict,
+                    "suggestions": r.suggestions, "notes": r.notes,
+                })
+            })
+            .collect();
+        let out = json!({
+            "source": self.source, "model": self.model, "pass_threshold": self.threshold,
+            "summary": {"average": (self.average() * 10.0).round() / 10.0, "passed": self.passed(), "total": self.results.len(), "errors": self.errors()},
+            "checks": checks, "cost_usd": self.cost(),
+        });
+        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+}
+
+/// Runs the checks (all of them when `only` is empty) over `text`.
+pub fn evaluate(text: &str, source: &str, checks: Option<&str>, model: Option<&str>, only: &[&str]) -> Res<Report> {
+    let key = std::env::var("OPENROUTER_API_KEY").map_err(|_| "OPENROUTER_API_KEY is not set")?;
+    let cfg_text = match checks {
+        Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
+        None => DEFAULT_CHECKS.to_string(),
+    };
+    let cfg: Value = serde_json::from_str(&cfg_text).map_err(|e| format!("checks file: {e}"))?;
+    let model = model
+        .map(String::from)
+        .or_else(|| std::env::var("JEV_MODEL").ok())
+        .or_else(|| cfg["model"].as_str().map(String::from))
+        .ok_or("no model configured")?;
+    let threshold = cfg["pass_threshold"].as_u64().unwrap_or(7) as u8;
+    let concurrency = cfg["concurrency"].as_u64().unwrap_or(4).max(1) as usize;
+    if text.trim().is_empty() {
+        return Err("nothing to judge: the body is empty".into());
+    }
+    let sections = parse_sections(text);
+    let jobs = plan(&cfg, &sections, only);
+    if jobs.is_empty() {
+        return Err("no checks apply to this body".into());
+    }
+    let mut results: Vec<Outcome> = vec![];
+    for chunk in jobs.chunks(concurrency) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk.iter().map(|j| s.spawn(|| run_job(j, &cfg, &key, &model))).collect();
+            results.extend(handles.into_iter().filter_map(|h| h.join().ok()));
+        });
+    }
+    Ok(Report {
+        source: source.into(),
+        model,
+        threshold,
+        results,
+    })
+}
+
+pub fn cmd_judge(a: &Args) -> Res<()> {
+    let (text, source, kind) = load_source(a)?;
+    let only: Vec<&str> = match a.opt("only") {
+        Some(s) => s.split(',').collect(),
+        // Manifests and non-rollout PRs have no production exposure, so only clarity applies.
+        None if kind == Source::Manifest || (kind == Source::Pr && !is_rollout_body(&text)) => vec!["succinct"],
+        None => vec![],
+    };
+    let report = evaluate(&text, &source, a.opt("checks"), a.opt("model"), &only)?;
+    let min_score: Option<u8> = a.opt("min-score").map(|v| v.parse().map_err(|_| "bad --min-score")).transpose()?;
+    if a.opt("json").is_some() {
+        report.print_json()?;
+    } else {
+        report.print();
+    }
+    if report.errors() > 0 || min_score.is_some_and(|m| report.fails(m)) {
         Err("judge failed the requested bar".into())
     } else {
         Ok(())
@@ -455,6 +533,14 @@ pub fn cmd_judge(a: &Args) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_bot_blocks_and_detects_rollouts() {
+        let t = strip_bot_blocks("body\n<!-- bot-summary:start -->\nRisk: 5/15\n<!-- bot-summary:end -->\ntail");
+        assert_eq!(t, "body\n\ntail");
+        assert!(is_rollout_body("### Rollout schedule: `a.b`"));
+        assert!(!is_rollout_body("Day-0 dark create."));
+    }
 
     #[test]
     fn splits_sections() {
@@ -480,6 +566,13 @@ mod tests {
         assert_eq!(apply_caps(mon, "see https://m.example/monitors/42", 9).0, 9);
         let succ = checks.iter().find(|c| c["id"] == "succinct").unwrap();
         assert_eq!(apply_caps(succ, &"A. ".repeat(9), 9).0, 4);
+    }
+
+    #[test]
+    fn skips_table_sections() {
+        let cfg: Value = serde_json::from_str(DEFAULT_CHECKS).unwrap();
+        let secs = parse_sections("## Schedule\n| Step | Percent | Time |\n|---|---|---|\n| 1 | 10% | Monday at noon today |\n");
+        assert!(plan(&cfg, &secs, &["succinct"]).is_empty());
     }
 
     #[test]
