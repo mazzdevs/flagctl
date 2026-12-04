@@ -1,3 +1,4 @@
+use crate::judge;
 use crate::manifest::{find_flag_yaml, read_rollout, schedule_table};
 use crate::{Args, Res};
 use std::fs;
@@ -49,6 +50,17 @@ pub fn cmd_pr(a: &Args) -> Res<()> {
             None => format!("Day-0 dark create for `{flag}`: production_rollout is empty, lower environments enabled."),
         },
     };
+
+    if a.opt("skip-judge").is_none() {
+        // Dark creates have no production exposure, so only clarity is judged.
+        let only: &[&str] = if rollout.is_some() { &[] } else { &["succinct"] };
+        let report = judge::evaluate(&body, &format!("PR body for {flag}"), a.opt("checks"), a.opt("model"), only)?;
+        report.print();
+        let min: u8 = a.opt("min-score").unwrap_or("7").parse().map_err(|_| "bad --min-score")?;
+        if report.fails(min) {
+            return Err(format!("judge scored the PR body below {min}/10; fix it or pass --skip-judge"));
+        }
+    }
 
     let rel = dir.strip_prefix(&repo).unwrap_or(dir).to_string_lossy().to_string();
     let mut branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;

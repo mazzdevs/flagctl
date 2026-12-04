@@ -17,7 +17,7 @@
       "id": "risk_of_inaction",
       "label": "Risk of NOT doing",
       "target": "first_match",
-      "match": ["business risk", "risk of not", "cost of inaction"],
+      "match": ["business risk", "risk of not", "cost of inaction", "risk assessment"],
       "missing_name": "Business Risk",
       "prompt": "Judge the field on ONE criterion: does it clearly explain the negative consequences of NOT performing this change (the cost of inaction)? Examples: customers stay blocked, compliance exposure, revenue loss, support load, outages. A field that only describes the risk OF doing the change (e.g. 'Low risk, flag-gated, easy rollback') does NOT meet the criterion and must score 3 or lower. Concrete, specific consequences score highest."
     },
@@ -25,7 +25,7 @@
       "id": "monitoring",
       "label": "Monitor links",
       "target": "first_match",
-      "match": ["monitor", "observab", "alerting"],
+      "match": ["monitor", "observab", "alerting", "detection"],
       "missing_name": "Monitoring",
       "require_url_containing": "/monitors/",
       "prompt": "Judge the field on ONE criterion: does it contain actual, working-looking URLs to specific alert monitors (for example https://monitoring.example.com/monitors/12345678)? Score 0-2 if there are no monitor URLs (vague text like 'we will watch it', dashboard-only links, or placeholders). Score 5-6 if only dashboards or other pages are linked. Score 8-10 only when concrete monitor URLs are present and clearly relevant to the change."
