@@ -1,5 +1,6 @@
 mod judge;
 mod lint;
+mod live;
 mod manifest;
 mod pr;
 
@@ -19,6 +20,8 @@ const USAGE: &str = "flagctl <command>
   pr <flag-key> [--risk-file F] [--base B] [--draft] [--min-score N] [--skip-judge] [--repo PATH]
   lint <flag-key> [--repo PATH]      (YAML comments hidden inside block scalars; also run by pr)
   validate [--repo PATH]
+  verify <flag-key> [--project P] [--env E] [--expect on|off] [--json]
+        reads LIVE LaunchDarkly; status is an alias; --expect checks targeting, not SDK evaluation
   judge [--file F | --pr N | --flag KEY | (stdin)] [--checks F] [--model M]
         [--min-score N] [--json] [--repo PATH]";
 
@@ -80,8 +83,14 @@ impl Args {
 
 fn main() {
     let raw: Vec<String> = env::args().skip(1).collect();
+    if raw.first().is_some_and(|s| matches!(s.as_str(), "--help" | "-h"))
+        || (raw.len() == 2 && matches!(raw[0].as_str(), "verify" | "status") && matches!(raw[1].as_str(), "--help" | "-h"))
+    {
+        println!("{USAGE}");
+        return;
+    }
     let result = match raw.first().map(String::as_str) {
-        Some(cmd @ ("new" | "rollout" | "edit" | "rollback" | "pr" | "validate" | "judge" | "lint")) => {
+        Some(cmd @ ("new" | "rollout" | "edit" | "rollback" | "pr" | "validate" | "judge" | "lint" | "verify" | "status")) => {
             parse(&raw[1..]).and_then(|a| match cmd {
                 "new" => manifest::cmd_new(&a),
                 "rollout" => manifest::cmd_rollout(&a, false),
@@ -90,6 +99,7 @@ fn main() {
                 "pr" => pr::cmd_pr(&a),
                 "lint" => lint::cmd_lint(&a),
                 "validate" => manifest::cmd_validate(&a),
+                "verify" | "status" => live::cmd_verify(&a),
                 _ => judge::cmd_judge(&a),
             })
         }

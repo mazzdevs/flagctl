@@ -1,9 +1,10 @@
 # flagctl
 
 A small Rust CLI (one dependency, `serde_json`) that scaffolds and manages feature-flag
-manifests in an `eng-gtm` checkout. It edits local files and never talks to
-LaunchDarkly. It shells out to `git` and `gh` (for `pr` and `judge --pr`) and to
-`curl` (for `judge`). It embeds no organization data, credentials, or tokens:
+manifests in an `eng-gtm` checkout and verifies their live LaunchDarkly state.
+Manifest commands edit local files; `verify` only reads LaunchDarkly and never
+changes flags. It shells out to `git` and `gh` (for `pr` and `judge --pr`) and to
+`curl` (for `judge` and `verify`). It embeds no organization data, credentials, or tokens:
 templates and the squad list are read from your checkout at runtime.
 
 ## How the eng-gtm process works
@@ -108,7 +109,8 @@ look for tokens; `gh` and `git` authenticate themselves.
    schedule table is appended automatically.
 5. **Wait for the gate and human approval.** Do not merge around the governance
    gate or request bypasses. After merge, the reconciler applies the change to
-   LD; check the CI run rather than LD to confirm.
+   LD. Check the reconciler CI run, then verify the actual LD state with
+   `flagctl verify <flag-key> --env production` (add `--project` outside `default`).
 6. **Application code** stays in its own repo and reads the flag by key. Land it
    behind the flag after PR 1 merges.
 
@@ -116,6 +118,41 @@ look for tokens; `gh` and `git` authenticate themselves.
 stages with a single regenerated ramp (it prints what it replaced); for
 multi-stage plans, edit `flag.yaml` by hand. Either way it is a production
 change that needs approval and a Risk Assessment.
+
+### Verify a flag that actually exists in LaunchDarkly
+
+`verify` (alias `status`) reads the live flag directly, including flags that have
+no local manifest. It works from any directory; no `eng-gtm` checkout is needed.
+Set `LD_ACCESS_TOKEN` in your environment to an LD API token with flag read access;
+never paste it into commands or chat. No SDK key or interactive login is used.
+
+```sh
+flagctl verify <flag-key>                                     # all visible environments, project default
+flagctl status <flag-key> --env production                    # one environment
+flagctl verify <flag-key> --project developer-tools --env prod
+flagctl verify <flag-key> --env production --expect off        # nonzero on mismatch
+flagctl verify <flag-key> --env production --json              # structured live configuration
+```
+
+The output includes the actual targeting toggle, default/off variation indexes,
+percentage fallthrough, rule/target/prerequisite counts, archived status and
+browser/mobile SDK availability. Boolean/numeric variation values appear in
+text; `--json` also includes string/JSON variation values. Target keys and rule
+clause values are omitted from both formats. JSON configuration may still be
+sensitive; do not publish it casually.
+
+**ON is not the same as true for everyone.** Rules, prerequisites, individual
+targets and percentage rollouts affect what a context receives. `--expect on|off`
+requires `--env` and checks only the targeting toggle. This is not SDK evaluation,
+a reconciliation/drift comparison, or an audit of future scheduled changes.
+
+The project defaults to `default`; use `--project` for other projects. Environment
+names are exact keys, not aliases. Uppercase/underscore legacy flag keys work.
+A missing/not-visible flag, permission/auth failure, network error, unexpected
+response or expectation mismatch exits nonzero; errors never become an OFF
+result. Each invocation makes one bounded HTTPS GET, does not follow redirects,
+and sends the token to curl on stdin, not argv or disk. It never creates, toggles,
+patches or cancels anything in LD.
 
 ### Judging ticket and PR text
 
@@ -177,6 +214,8 @@ flagctl rollback <flag-key> [--repo PATH]    # clears rollout, prints incident c
 flagctl pr <flag-key> [--risk-file F] [--base B] [--draft] [--min-score N] [--skip-judge] [--repo PATH]
 flagctl lint <flag-key> [--repo PATH]        # `# comment` lines trapped inside >/| block scalars
 flagctl validate [--repo PATH]               # runs ./bin/reconciler validate (builds via bolt if missing)
+flagctl verify <flag-key> [--project P] [--env E] [--expect on|off] [--json]  # live LD, read-only
+flagctl status <flag-key> [same options]     # alias for verify
 flagctl judge [--file F | --pr N | --flag KEY | stdin] [--checks F] [--model M] [--only IDS]
       [--min-score N] [--json]
 ```
